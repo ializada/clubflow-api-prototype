@@ -74,23 +74,23 @@ public sealed class GreetingController : ControllerBase
                 <div class="hero">
                   <p class="eyebrow">Student club event management</p>
                   <h1>ClubFlow</h1>
-                  <p class="lead">ClubFlow is an event and volunteer management platform for student clubs and small organizations. This prototype implements the event management REST API using mock data.</p>
+                  <p class="lead">ClubFlow helps student clubs publish events, manage registrations, and prepare event checklists. The REST API stores these records in SQLite.</p>
                 </div>
                 <section aria-labelledby="endpoints-title">
                   <h2 id="endpoints-title">API endpoints</h2>
-                  <p class="intro">Events require a bearer token. This greeting page is public.</p>
+                  <p class="intro">This greeting page is public. Event and registration actions require an authorized session.</p>
                   <ul class="endpoints">
                     <li class="endpoint"><span class="method">GET</span><div><code>/api/v1/events</code><p class="endpoint-description">List events accessible to the current user.</p></div><span class="access">Authenticated</span></li>
                     <li class="endpoint"><span class="method">GET</span><div><code>/api/v1/events/{id}</code><p class="endpoint-description">View the details of a specific event.</p></div><span class="access">Authenticated</span></li>
                     <li class="endpoint"><span class="method write">POST</span><div><code>/api/v1/events</code><p class="endpoint-description">Create a new event.</p></div><span class="access">Authenticated</span></li>
                     <li class="endpoint"><span class="method write">PUT</span><div><code>/api/v1/events/{id}</code><p class="endpoint-description">Update an existing event.</p></div><span class="access">Authenticated</span></li>
-                    <li class="endpoint"><span class="method delete">DELETE</span><div><code>/api/v1/events/{id}</code><p class="endpoint-description">Delete an event.</p></div><span class="access">Authenticated</span></li>
+                    <li class="endpoint"><span class="method put">PUT</span><div><code>/api/v1/events/{id}/publish</code><p class="endpoint-description">Publish an event draft.</p></div><span class="access">Organizer</span></li>
                     <li class="endpoint"><span class="method">GET</span><div><code>/api/v1/greeting</code><p class="endpoint-description">Display ClubFlow project information.</p></div><span class="access">Public</span></li>
                   </ul>
                 </section>
                 <section aria-labelledby="team-title">
                   <h2 id="team-title">Meet the team</h2>
-                  <p class="intro">Three contributors, one ClubFlow prototype.</p>
+                  <p class="intro">ClubFlow team</p>
                   <div class="team">
                     <article>
                       <h3>Ismayil Alizada</h3><p class="student-id">Student ID 18162</p>

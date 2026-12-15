@@ -1,43 +1,79 @@
 using System.Text.Json.Serialization;
-using ClubFlow.Api.Authentication;
+using ClubFlow.Api.Data;
 using ClubFlow.Api.Responses;
-using ClubFlow.Api.Serialization;
-using ClubFlow.Api.Services;
-using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Prometheus;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var connectionString = builder.Configuration.GetConnectionString("ClubFlow");
+if (string.IsNullOrWhiteSpace(connectionString))
+{
+    var dataDirectory = Path.Combine(builder.Environment.ContentRootPath, "App_Data");
+    Directory.CreateDirectory(dataDirectory);
+    connectionString = new SqliteConnectionStringBuilder
+    {
+        DataSource = Path.Combine(dataDirectory, "clubflow.db")
+    }.ToString();
+}
+
+var sqlite = new SqliteConnectionStringBuilder(connectionString) { ForeignKeys = true, DefaultTimeout = 5 };
+builder.Services.AddDbContext<ClubFlowDbContext>(options => options.UseSqlite(sqlite.ToString()));
+builder.Services.AddIdentity<IdentityUser, IdentityRole>()
+    .AddEntityFrameworkStores<ClubFlowDbContext>();
+builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.NumberHandling = JsonNumberHandling.Strict;
-        options.JsonSerializerOptions.Converters.Add(new EventStatusJsonConverter());
+        options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(allowIntegerValues: false));
     })
     .ConfigureApiBehaviorOptions(options =>
     {
         options.InvalidModelStateResponseFactory = ValidationErrorResponseFactory.Create;
     });
-builder.Services.AddSingleton<EventStore>();
-builder.Services.AddAuthentication(MockBearerAuthenticationHandler.SchemeName)
-    .AddScheme<AuthenticationSchemeOptions, MockBearerAuthenticationHandler>(
-        MockBearerAuthenticationHandler.SchemeName, _ => { });
 builder.Services.AddAuthorization();
 
 var app = builder.Build();
 
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var database = scope.ServiceProvider.GetRequiredService<ClubFlowDbContext>();
+    await database.Database.MigrateAsync();
+    var demoPassword = app.Configuration["Demo:Password"];
+    if ((app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing"))
+        && !string.IsNullOrWhiteSpace(demoPassword))
+    {
+        await DemoData.SeedAsync(scope.ServiceProvider, demoPassword);
+    }
+}
+
+app.UseMiddleware<ApiMetricsMiddleware>();
+app.UseMiddleware<ApiErrorMiddleware>();
 app.UseStatusCodePages(async context =>
 {
-    if (context.HttpContext.Response.StatusCode == StatusCodes.Status405MethodNotAllowed)
+    var response = context.HttpContext.Response;
+    var error = response.StatusCode switch
     {
-        await context.HttpContext.Response.WriteAsJsonAsync(new ApiErrorResponse(new ApiError(
-            "METHOD_NOT_ALLOWED", "The HTTP method is not allowed for this resource.")),
-            context.HttpContext.RequestAborted);
+        401 => new ApiError("UNAUTHORIZED", "Authentication is required."),
+        403 => new ApiError("FORBIDDEN", "You do not have permission to perform this action."),
+        404 => new ApiError("NOT_FOUND", "The resource was not found."),
+        405 => new ApiError("METHOD_NOT_ALLOWED", "The HTTP method is not allowed for this resource."),
+        _ => null
+    };
+    if (error is not null)
+    {
+        await response.WriteAsJsonAsync(new ApiErrorResponse(error), context.HttpContext.RequestAborted);
     }
 });
-
 app.UseAuthentication();
 app.UseAuthorization();
 
+app.MapMetrics();
 app.MapControllers();
 
 app.Run();
+
+public partial class Program;

@@ -11,6 +11,9 @@
 *.sln.docstates
 *.env
 
+# ClubFlow local runtime data
+src/ClubFlow.Api/App_Data/
+
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
 
