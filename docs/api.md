@@ -1,5 +1,8 @@
 # ClubFlow API v1
 
+This document records the Assignment 2 prototype on `assignment2-rest-api-for-kamila`.
+See the [final-project design](final-project-design.md) for the SQLite API contract.
+
 Local origin: `http://localhost:5024`. API prefix: `/api/v1`.
 Start the backend with `dotnet run --project src/ClubFlow.Api` from the repository root.
 The greeting page is public; the five Events endpoints require authentication.

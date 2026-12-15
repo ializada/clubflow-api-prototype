@@ -1,139 +1,26 @@
-# ClubFlow API Prototype
+# ClubFlow
 
-## About
+ClubFlow helps a student club publish events, manage registrations, and prepare event checklists. The backend uses ASP.NET Core, EF Core, and SQLite.
 
-ClubFlow is an event and volunteer management platform for student clubs and small
-organizations. This prototype implements the event management REST API using mock
-data. It includes event CRUD, predefined bearer tokens, ownership permissions,
-request validation, duplicate-event handling, and a public HTML greeting page.
+## Run the backend
 
-Data is stored in memory. Restarting the backend restores four sample university
-events and resets ID allocation.
-
-## Requirements
-
-- .NET 10 SDK
-- Windows PowerShell 5.1 or later for the HTTP test scripts
-- Git to inspect contribution history
-
-## Getting Started
-
-Run these commands from the repository root:
+Use the .NET 10 SDK. From the repository root in PowerShell:
 
 ```powershell
-dotnet restore
-dotnet build
+$env:Demo__Password = Read-Host 'Enter a local demo password' -MaskInput
 dotnet run --project src/ClubFlow.Api
 ```
 
-The development URL is `http://localhost:5024`. Open the public greeting page at
-[http://localhost:5024/api/v1/greeting](http://localhost:5024/api/v1/greeting).
-Press Ctrl+C to stop the backend. `/` has no route and returns 404.
+Choose a local password with at least six characters, including upper- and lowercase letters, a number, and a symbol. The development startup creates the SQLite database in `src/ClubFlow.Api/App_Data`, applies migrations, and seeds sample events and accounts when a demo password is supplied. Seeded accounts are `organizer@example.test`, `attendee1@example.test`, and `attendee2@example.test`. The seed password is used at account creation. Set `ConnectionStrings__ClubFlow` to use a different SQLite file.
 
-## API Endpoints
+The development greeting is at [localhost:5024/api/v1/greeting](http://localhost:5024/api/v1/greeting). Prometheus metrics are served at `/metrics`. The database milestone includes event creation, editing and publishing, registration and cancellation, and approved checklist storage. Browser sign-in and AI actions are the next integration block. The backend suite uses isolated test identities.
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| GET | `/api/v1/events` | List accessible events with pagination |
-| GET | `/api/v1/events/{id}` | Retrieve an event |
-| POST | `/api/v1/events` | Create an event |
-| PUT | `/api/v1/events/{id}` | Replace editable event fields |
-| DELETE | `/api/v1/events/{id}` | Delete an event |
-| GET | `/api/v1/greeting` | Public HTML project and team overview |
-
-See [docs/api.md](docs/api.md) for headers, parameters, payloads, responses, and
-error codes. [requests/events.http](requests/events.http) provides example requests
-for HTTP clients that support `.http` files.
-
-## Authentication
-
-All Events endpoints require `Authorization: Bearer <token>`. The greeting page
-requires no authentication.
-
-| Mock token | User ID | Role |
-| --- | --- | --- |
-| `user-a-token` | `user-a` | Regular |
-| `user-b-token` | `user-b` | Regular |
-| `admin-token` | `admin` | Administrator |
-
-Regular users can manage only their own events. Administrators can access all
-events. The creator's identity determines ownership; request bodies cannot change
-IDs, owners, or roles. These tokens are for the prototype; there is no login flow.
-
-## Event Rules
-
-- Title, description, and location are required and cannot be blank. Title is
-  3-100 characters; description allows up to 1000 and location up to 150.
-- Start and end times are required; end must be later. Times normalize to UTC,
-  and past dates are allowed.
-- Capacity is a required positive integer. Expected attendance is nonnegative
-  and defaults to 0. Status is Draft, Published, or Cancelled and defaults to Draft.
-- An owner cannot have duplicate title, location, and start-time combinations.
-  Comparisons ignore title/location case and surrounding whitespace. Other owners
-  may use identical details. Conflicting writes return 409 without changing data.
-
-Lists default to page 1 and 20 events per page (maximum 100). Ownership filtering
-happens before pagination, and totals count only accessible events. JSON writes
-use `Content-Type: application/json`; validation failures return 400 with field details.
-
-## Testing
-
-Run the scripts sequentially against a local development instance. The authentication
-script needs a fresh backend with the original four events and initial ID allocation:
+## Run the tests
 
 ```powershell
-powershell.exe -NoProfile -File .\scripts\Test-EventAuthentication.ps1 -BaseUrl http://localhost:5024
+dotnet test ClubFlow.sln
 ```
 
-Stop and restart the backend using the run command above, then run:
+The integration suite uses temporary SQLite databases. It checks persisted data after restart, role and registration ownership boundaries, and competition for the last seat.
 
-```powershell
-powershell.exe -NoProfile -File .\scripts\Test-EventAuthentication.ps1 -AfterRestart -BaseUrl http://localhost:5024
-powershell.exe -NoProfile -File .\scripts\Test-EventValidation.ps1 -BaseUrl http://localhost:5024
-```
-
-Both scripts support Windows PowerShell 5.1 and return a nonzero exit code on
-failure. The validation script uses unique data and cleans up its own events, so
-it can be rerun without restarting. Existing [verification reports](docs/) record
-the HTTP coverage. The greeting can be checked directly in a browser.
-
-## Project Structure
-
-```text
-ClubFlow.sln
-src/ClubFlow.Api/
-  Authentication/    Mock bearer-token handler
-  Controllers/       Events and greeting endpoints
-  Dtos/              Create/update requests and validation
-  Models/            Event and EventStatus
-  Responses/         JSON envelopes and validation errors
-  Serialization/     Status JSON conversion
-  Services/          In-memory EventStore
-  Properties/        Development launch settings
-  Program.cs         Startup and middleware
-scripts/             Authentication and validation HTTP tests
-docs/                API reference and verification reports
-requests/            Example HTTP requests
-CONTRIBUTORS.md       Team details
-```
-
-## Contributors
-
-- **Ismayil Alizada (18162):** backend setup, Event model, mock data and CRUD endpoints.
-- **Toghrul Ismayilzada (18124):** mock authentication, authorization, request validation and error handling.
-- **Zamin Ashurov (18125):** greeting page, API documentation, testing and final project documentation.
-
-GitHub usernames and responsibilities are listed in [CONTRIBUTORS.md](CONTRIBUTORS.md).
-Contribution snapshot taken during final preparation:
-
-```text
-    14  Ismayil Alizada
-     6  Toghrul Ismayilzada
-     4  Zamin Ashurov
-```
-
-Counts change as commits and pull requests are merged. Generate the latest output with:
-
-```powershell
-git shortlog -sn --all
-```
+See the [final-project design](docs/final-project-design.md) for the API contract, schema, and work owners. The [Assignment 2 preservation branch](https://github.com/ializada/clubflow-api-prototype/tree/assignment2-rest-api-for-kamila) contains the original API, mock bearer tokens, and HTTP verification scripts. See [CONTRIBUTORS.md](CONTRIBUTORS.md) for credits.

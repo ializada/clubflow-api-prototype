@@ -1,9 +1,8 @@
 using System.ComponentModel.DataAnnotations;
-using ClubFlow.Api.Models;
 
 namespace ClubFlow.Api.Dtos;
 
-public sealed record CreateEventRequest : IValidatableObject
+public sealed record EventRequest : IValidatableObject
 {
     [Required(ErrorMessage = "Title is required and cannot be blank.")]
     [StringLength(100, MinimumLength = 3, ErrorMessage = "Title must contain between 3 and 100 characters.")]
@@ -30,12 +29,10 @@ public sealed record CreateEventRequest : IValidatableObject
     [Range(0, int.MaxValue, ErrorMessage = "Expected attendance must be a nonnegative integer.")]
     public int ExpectedAttendance { get; init; }
 
-    [EnumDataType(typeof(EventStatus), ErrorMessage = "Status must be Draft, Published, or Cancelled.")]
-    public EventStatus Status { get; init; }
-
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (StartTimeUtc is { } start && EndTimeUtc is { } end && end <= start)
+        if (StartTimeUtc is { } start && EndTimeUtc is { } end
+            && end.ToUnixTimeMilliseconds() <= start.ToUnixTimeMilliseconds())
         {
             yield return new ValidationResult("End time must be later than start time.",
                 new[] { nameof(EndTimeUtc) });
