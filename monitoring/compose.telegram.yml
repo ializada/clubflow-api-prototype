@@ -1,0 +1,13 @@
+services:
+  alertmanager:
+    volumes:
+      - ./alertmanager.telegram.yml:/etc/alertmanager/alertmanager.yml:ro
+    secrets:
+      - telegram_token
+      - telegram_chat_id
+
+secrets:
+  telegram_token:
+    file: ./.local/telegram-token
+  telegram_chat_id:
+    file: ./.local/telegram-chat-id
