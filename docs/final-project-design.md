@@ -1,6 +1,6 @@
 # ClubFlow final-project design
 
-This draft defines the implementation contract for the four demo use cases in `CLUBFLOW_RUBRIC_SCOPE.md`. The existing `docs/api.md` describes the Assignment 2 prototype. That submission is preserved at `984c8f9` on `assignment2-rest-api-for-kamila`.
+This document defines the implementation contract for the four demo use cases. The existing `docs/api.md` describes the Assignment 2 prototype. That submission is preserved at `984c8f9` on `assignment2-rest-api-for-kamila`.
 
 ## Architecture and scope
 
@@ -73,7 +73,7 @@ All paths below start with `/api/v1`. Successful responses use `{ success, messa
 | 409 | `DUPLICATE_EVENT`, `EVENT_FULL`, `ALREADY_REGISTERED`, `REGISTRATION_CLOSED`, `CANCELLATION_CLOSED`, `CAPACITY_BELOW_REGISTRATIONS`, or `CHECKLIST_DEADLINE_CONFLICT` |
 | 503 | `AI_UNAVAILABLE` for invalid provider output, timeout, or provider failure, and `DATABASE_BUSY` for exhausted SQLite contention timeout |
 
-On `AI_UNAVAILABLE`, keep the current draft and let the organizer continue editing and saving manually. Keep provider credentials on the API server. Select a provider and model with verified team access before live testing. Use a deterministic fake provider for automated tests.
+On `AI_UNAVAILABLE`, keep the current draft and let the organizer continue editing and saving manually. The backend uses Gemini 3.5 Flash-Lite by default for structured JSON suggestions. The API verifies item count, text, and deadlines after generation. The model and API key are backend settings. Automated tests use a deterministic provider. [Gemini structured output](https://ai.google.dev/gemini-api/docs/generate-content/structured-output)
 
 ## Work block handoffs
 
@@ -83,4 +83,4 @@ On `AI_UNAVAILABLE`, keep the current draft and let the organizer continue editi
 | Toghrul | Wire real sessions to the shared Identity schema, enforce role and ownership rules, implement AI draft/revision behind the checklist contract, and expose the AI fallback metric. Verify through the real session API, including permission and provider-failure tests. |
 | Zamin | First connect sign-in and publish to the React UI. Then connect registration, cancellation, and checklist review. Wire the metrics and the full-capacity alert to the team Telegram channel. Verify all four flows and document setup and demo steps. |
 
-Monitoring uses API 5xx rate excluding health and metrics routes, full-capacity registration rejections, and AI checklist fallbacks. Count an `EVENT_FULL` outcome once per rejected request after identifying it as a capacity rejection. Seed a normal upcoming event and a full upcoming event. Use an attendee without an active registration on the full event to demonstrate the alert without counting duplicate registrations. Provider and Telegram provisioning remain open for their respective work blocks.
+Monitoring uses API 5xx rate excluding health and metrics routes, full-capacity registration rejections, and the `clubflow_ai_checklist_fallbacks_total` counter. Count an `EVENT_FULL` outcome once per rejected request after identifying it as a capacity rejection. Seed a normal upcoming event and a full upcoming event. Use an attendee without an active registration on the full event to demonstrate the alert without counting duplicate registrations. The team still needs to provision the Gemini key and Telegram bot.
