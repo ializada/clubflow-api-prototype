@@ -16,6 +16,11 @@ public sealed class ApiMetricsMiddleware(RequestDelegate next)
     private static readonly Counter ServerErrors = Metrics.CreateCounter(
         "clubflow_api_server_errors_total", "ClubFlow API requests that returned HTTP 5xx.");
 
+    // Register zero-valued series when the request pipeline starts, including before the first API request.
+    static ApiMetricsMiddleware()
+    {
+    }
+
     public async Task InvokeAsync(HttpContext context)
     {
         await next(context);

@@ -1,0 +1,68 @@
+rule_files:
+  - clubflow.rules.yml
+
+evaluation_interval: 5s
+
+tests:
+  - name: API errors require enough traffic
+    interval: 5s
+    input_series:
+      - series: clubflow_api_requests_total{job="clubflow"}
+        values: "0+1x12"
+      - series: clubflow_api_server_errors_total{job="clubflow"}
+        values: "0+1x12"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ClubFlowApiErrorRate
+        exp_alerts: []
+
+  - name: API error rate exceeds five percent over sufficient traffic
+    interval: 5s
+    input_series:
+      - series: clubflow_api_requests_total{job="clubflow"}
+        values: "0+2x12"
+      - series: clubflow_api_server_errors_total{job="clubflow"}
+        values: "0 0 0 0 0 1 1 1 1 1 2 2 2"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ClubFlowApiErrorRate
+        exp_alerts:
+          - exp_labels:
+              category: system
+            exp_annotations:
+              summary: ClubFlow API error rate is above its threshold
+              metric: API HTTP 5xx rate
+              observed: 8.3%
+              threshold: '> 5% with at least 20 requests in 5 minutes'
+
+  - name: Capacity and AI alerts cross independently
+    interval: 5s
+    input_series:
+      - series: clubflow_registration_capacity_rejections_total{job="clubflow"}
+        values: "0 0 0 0 0 1 1 2 3 3 3 3 3"
+      - series: clubflow_ai_checklist_fallbacks_total{job="clubflow"}
+        values: "0 0 0 0 0 0 0 0 1 1 2 3 3"
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: ClubFlowFullCapacity
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ClubFlowFullCapacity
+        exp_alerts:
+          - exp_labels:
+              category: business
+            exp_annotations:
+              summary: Multiple registration requests were rejected because an event is full
+              metric: Full-capacity registration rejections
+              observed: 3 in 2 minutes
+              threshold: '>= 3 in 2 minutes'
+      - eval_time: 1m
+        alertname: ClubFlowAiFallbacks
+        exp_alerts:
+          - exp_labels:
+              category: ai
+            exp_annotations:
+              summary: Checklist suggestions repeatedly switched to manual fallback
+              metric: AI checklist fallbacks
+              observed: 3 in 5 minutes
+              threshold: '>= 3 in 5 minutes'

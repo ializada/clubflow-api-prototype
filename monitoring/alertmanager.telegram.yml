@@ -1,0 +1,21 @@
+route:
+  receiver: telegram
+  group_by: [alertname]
+  group_wait: 3s
+  group_interval: 30s
+  repeat_interval: 30m
+
+receivers:
+  - name: telegram
+    telegram_configs:
+      - bot_token_file: /run/secrets/telegram_token
+        chat_id_file: /run/secrets/telegram_chat_id
+        parse_mode: ''
+        send_resolved: false
+        message: |-
+          {{ range .Alerts -}}
+          ClubFlow indicator: {{ .Annotations.metric }}
+          Observed: {{ .Annotations.observed }}
+          Threshold: {{ .Annotations.threshold }}
+          {{ .Annotations.summary }}
+          {{ end }}

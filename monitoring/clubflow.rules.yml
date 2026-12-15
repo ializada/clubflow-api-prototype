@@ -1,0 +1,33 @@
+groups:
+  - name: clubflow
+    rules:
+      - alert: ClubFlowApiErrorRate
+        expr: |
+          (100 * sum(increase(clubflow_api_server_errors_total[5m] anchored))
+            / clamp_min(sum(increase(clubflow_api_requests_total[5m] anchored)), 1) > 5)
+          and on() (sum(increase(clubflow_api_requests_total[5m] anchored)) >= 20)
+        labels:
+          category: system
+        annotations:
+          summary: ClubFlow API error rate is above its threshold
+          metric: API HTTP 5xx rate
+          observed: '{{ printf "%.1f" $value }}%'
+          threshold: '> 5% with at least 20 requests in 5 minutes'
+      - alert: ClubFlowFullCapacity
+        expr: sum(increase(clubflow_registration_capacity_rejections_total[2m] anchored)) >= 3
+        labels:
+          category: business
+        annotations:
+          summary: Multiple registration requests were rejected because an event is full
+          metric: Full-capacity registration rejections
+          observed: '{{ printf "%.0f" $value }} in 2 minutes'
+          threshold: '>= 3 in 2 minutes'
+      - alert: ClubFlowAiFallbacks
+        expr: sum(increase(clubflow_ai_checklist_fallbacks_total[5m] anchored)) >= 3
+        labels:
+          category: ai
+        annotations:
+          summary: Checklist suggestions repeatedly switched to manual fallback
+          metric: AI checklist fallbacks
+          observed: '{{ printf "%.0f" $value }} in 5 minutes'
+          threshold: '>= 3 in 5 minutes'
