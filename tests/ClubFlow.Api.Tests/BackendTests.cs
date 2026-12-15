@@ -1,16 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text.Encodings.Web;
 using System.Text.Json;
+using ClubFlow.Api.Ai;
 using ClubFlow.Api.Data;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace ClubFlow.Api.Tests;
@@ -20,12 +16,43 @@ public sealed class BackendTests : IDisposable
     private readonly string _directory = Directory.CreateTempSubdirectory("clubflow-test-").FullName;
 
     [Fact]
+    public async Task LoginRequiresPasswordAndCsrfAndLogoutClearsTheSession()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var anonymous = await client.GetAsync("/api/v1/auth/me");
+        await AssertErrorAsync(anonymous, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+        var credentials = new { email = "organizer@example.test", password = FixturePassword };
+        using var withoutToken = await client.PostAsJsonAsync("/api/v1/auth/login", credentials);
+        await AssertErrorAsync(withoutToken, HttpStatusCode.BadRequest, "INVALID_CSRF_TOKEN");
+        await RefreshRequestTokenAsync(client);
+        using var wrongPassword = await client.PostAsJsonAsync("/api/v1/auth/login",
+            new { credentials.email, password = "Incorrect-password!" });
+        await AssertErrorAsync(wrongPassword, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+        using var signedIn = await client.PostAsJsonAsync("/api/v1/auth/login", credentials);
+        signedIn.EnsureSuccessStatusCode();
+        Assert.Contains(signedIn.Headers.GetValues("Set-Cookie"), cookie =>
+            cookie.StartsWith("ClubFlow.Session=", StringComparison.Ordinal)
+            && cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase));
+        using var me = await client.GetAsync("/api/v1/auth/me");
+        me.EnsureSuccessStatusCode();
+        Assert.Equal("Organizer", (await ReadAsync(me)).GetProperty("data").GetProperty("role").GetString());
+        using var staleToken = await client.PostAsync("/api/v1/auth/logout", null);
+        await AssertErrorAsync(staleToken, HttpStatusCode.BadRequest, "INVALID_CSRF_TOKEN");
+        await RefreshRequestTokenAsync(client);
+        using var loggedOut = await client.PostAsync("/api/v1/auth/logout", null);
+        loggedOut.EnsureSuccessStatusCode();
+        using var afterLogout = await client.GetAsync("/api/v1/auth/me");
+        await AssertErrorAsync(afterLogout, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+    }
+
+    [Fact]
     public async Task EventAndApprovedChecklistSurviveRestart()
     {
         int id;
         using (var factory = CreateFactory())
-        using (var organizer = CreateClient(factory, DemoData.OrganizerId))
-        using (var attendee = CreateClient(factory, DemoData.AttendeeOneId))
+        using (var organizer = await SignInAsync(factory, DemoData.OrganizerId))
+        using (var attendee = await SignInAsync(factory, DemoData.AttendeeOneId))
         {
             using var created = await organizer.PostAsJsonAsync("/api/v1/events", EventInput("Design Workshop", 5));
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -48,8 +75,8 @@ public sealed class BackendTests : IDisposable
         }
 
         using var restarted = CreateFactory();
-        using var reader = CreateClient(restarted, DemoData.AttendeeOneId);
-        using var owner = CreateClient(restarted, DemoData.OrganizerId);
+        using var reader = await SignInAsync(restarted, DemoData.AttendeeOneId);
+        using var owner = await SignInAsync(restarted, DemoData.OrganizerId);
         using var visible = await reader.GetAsync($"/api/v1/events/{id}");
         visible.EnsureSuccessStatusCode();
         Assert.Equal("Published", (await ReadAsync(visible)).GetProperty("data").GetProperty("status").GetString());
@@ -64,9 +91,9 @@ public sealed class BackendTests : IDisposable
     public async Task LastSeatIsAllocatedOnceAndCancellationReleasesIt()
     {
         using var factory = CreateFactory();
-        using var organizer = CreateClient(factory, DemoData.OrganizerId);
-        using var first = CreateClient(factory, DemoData.AttendeeOneId);
-        using var second = CreateClient(factory, DemoData.AttendeeTwoId);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var first = await SignInAsync(factory, DemoData.AttendeeOneId);
+        using var second = await SignInAsync(factory, DemoData.AttendeeTwoId);
         using var created = await organizer.PostAsJsonAsync("/api/v1/events", EventInput("Last Seat", 1));
         created.EnsureSuccessStatusCode();
         var id = (await ReadAsync(created)).GetProperty("data").GetProperty("id").GetInt32();
@@ -111,9 +138,9 @@ public sealed class BackendTests : IDisposable
     public async Task CapacityReductionAndNormalizedDuplicateLeaveEventUnchanged()
     {
         using var factory = CreateFactory();
-        using var organizer = CreateClient(factory, DemoData.OrganizerId);
-        using var first = CreateClient(factory, DemoData.AttendeeOneId);
-        using var second = CreateClient(factory, DemoData.AttendeeTwoId);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var first = await SignInAsync(factory, DemoData.AttendeeOneId);
+        using var second = await SignInAsync(factory, DemoData.AttendeeTwoId);
         var start = DateTimeOffset.UtcNow.AddDays(2);
         object EventFields(string title, int capacity) => new
         {
@@ -141,25 +168,135 @@ public sealed class BackendTests : IDisposable
         Assert.Equal(0, data.GetProperty("availableSeats").GetInt32());
     }
 
-    private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>()
+    [Fact]
+    public async Task ChecklistAiUsesEventContextAndLeavesApprovalToOrganizer()
+    {
+        var provider = new ChecklistFixture(prompt => prompt.Instruction is null
+            ? """{"items":[{"text":"Book a room","dueAtUtc":null}]}"""
+            : """{"items":[{"text":"Reserve one room","dueAtUtc":null}]}""");
+        using var factory = CreateFactory(provider);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var attendee = await SignInAsync(factory, DemoData.AttendeeOneId);
+        const string route = "/api/v1/events/1/checklist";
+
+        using var forbidden = await attendee.PostAsync(route + "/draft", null);
+        await AssertErrorAsync(forbidden, HttpStatusCode.Forbidden, "FORBIDDEN");
+        Assert.Null(provider.LastPrompt);
+        using var draft = await organizer.PostAsync(route + "/draft", null);
+        draft.EnsureSuccessStatusCode();
+        Assert.Equal("Campus API Design Workshop", provider.LastPrompt?.Title);
+        var items = (await ReadAsync(draft)).GetProperty("data").GetProperty("items");
+
+        using var badInstruction = await organizer.PostAsJsonAsync(route + "/revise", new { items, instruction = "   " });
+        await AssertErrorAsync(badInstruction, HttpStatusCode.BadRequest, "VALIDATION_ERROR");
+        using var revised = await organizer.PostAsJsonAsync(route + "/revise", new { items, instruction = "Use one room" });
+        revised.EnsureSuccessStatusCode();
+        Assert.Equal("Use one room", provider.LastPrompt?.Instruction);
+        Assert.Equal("Book a room", Assert.Single(provider.LastPrompt!.CurrentItems!).Text);
+        var revisedData = (await ReadAsync(revised)).GetProperty("data");
+
+        using var beforeApproval = await organizer.GetAsync(route);
+        Assert.Empty((await ReadAsync(beforeApproval)).GetProperty("data").GetProperty("items").EnumerateArray());
+        using var approved = await organizer.PutAsJsonAsync(route, revisedData);
+        approved.EnsureSuccessStatusCode();
+        using var persisted = await organizer.GetAsync(route);
+        var saved = Assert.Single((await ReadAsync(persisted)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("Reserve one room", saved.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task ChecklistAiRejectsBadOutputAndTimeoutsAndCountsFallbacks()
+    {
+        var badOutputs = new Queue<string?>([
+            null,
+            "not JSON",
+            """{"items":[]}""",
+            """{"items":[{"text":"Too late","dueAtUtc":"2200-01-01T00:00:00Z"}]}""",
+            """{"items":[{"text":"   ","dueAtUtc":null}]}""",
+            """{"items":[{"text":"No offset","dueAtUtc":"2020-01-01T00:00:00"}]}"""
+        ]);
+        var provider = new ChecklistFixture(_ => badOutputs.TryDequeue(out var output)
+            ? output
+            : throw new TaskCanceledException("Simulated provider timeout."));
+        using var factory = CreateFactory(provider);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        const string route = "/api/v1/events/1/checklist";
+        var total = badOutputs.Count + 1;
+        var before = await ReadFallbacksAsync(organizer);
+        using var saved = await organizer.PutAsJsonAsync(route, new { items = new[] { new { text = "Manual entry" } } });
+        saved.EnsureSuccessStatusCode();
+
+        for (var index = 0; index < total; index++)
+        {
+            using var failure = await organizer.PostAsync(route + "/draft", null);
+            await AssertErrorAsync(failure, HttpStatusCode.ServiceUnavailable, "AI_UNAVAILABLE");
+        }
+
+        using var existing = await organizer.GetAsync(route);
+        var original = Assert.Single((await ReadAsync(existing)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("Manual entry", original.GetProperty("text").GetString());
+        using var updated = await organizer.PutAsJsonAsync(route, new { items = new[] { new { text = "Manual edit" } } });
+        updated.EnsureSuccessStatusCode();
+        Assert.Equal(total, await ReadFallbacksAsync(organizer) - before);
+    }
+
+    private static async Task<int> ReadFallbacksAsync(HttpClient client)
+    {
+        const string name = "clubflow_ai_checklist_fallbacks_total ";
+        var metrics = await client.GetStringAsync("/metrics");
+        var line = metrics.Split('\n').FirstOrDefault(value => value.StartsWith(name, StringComparison.Ordinal));
+        return line is null ? 0 : int.Parse(line[name.Length..], System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(IChecklistProvider? provider = null) => new WebApplicationFactory<Program>()
         .WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
             builder.UseSetting("ConnectionStrings:ClubFlow", $"Data Source={Path.Combine(_directory, "test.db")}");
-            builder.UseSetting("Demo:Password", "Test-only-fixture-9!");
-            builder.ConfigureTestServices(services => services.AddAuthentication(options =>
+            builder.UseSetting("Demo:Password", FixturePassword);
+            if (provider is not null)
             {
-                options.DefaultAuthenticateScheme = TestAuthentication.SchemeName;
-                options.DefaultChallengeScheme = TestAuthentication.SchemeName;
-                options.DefaultForbidScheme = TestAuthentication.SchemeName;
-            }).AddScheme<AuthenticationSchemeOptions, TestAuthentication>(TestAuthentication.SchemeName, _ => { }));
+                builder.ConfigureTestServices(services => services.AddSingleton(provider));
+            }
         });
 
-    private static HttpClient CreateClient(WebApplicationFactory<Program> factory, string user)
+    private sealed class ChecklistFixture(Func<ChecklistPrompt, string?> respond) : IChecklistProvider
     {
-        var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Add("X-Test-Identity", user);
+        public ChecklistPrompt? LastPrompt { get; private set; }
+
+        public Task<string?> GenerateAsync(ChecklistPrompt prompt, CancellationToken cancellationToken)
+        {
+            LastPrompt = prompt;
+            return Task.FromResult(respond(prompt));
+        }
+    }
+
+    private const string FixturePassword = "Test-only-fixture-9!";
+
+    private static async Task<HttpClient> SignInAsync(WebApplicationFactory<Program> factory, string user)
+    {
+        var email = user switch
+        {
+            DemoData.OrganizerId => "organizer@example.test",
+            DemoData.AttendeeOneId => "attendee1@example.test",
+            DemoData.AttendeeTwoId => "attendee2@example.test",
+            _ => throw new ArgumentException("Unknown fixture user.", nameof(user))
+        };
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await RefreshRequestTokenAsync(client);
+        using var signIn = await client.PostAsJsonAsync("/api/v1/auth/login", new { email, password = FixturePassword });
+        signIn.EnsureSuccessStatusCode();
+        await RefreshRequestTokenAsync(client);
         return client;
+    }
+
+    private static async Task RefreshRequestTokenAsync(HttpClient client)
+    {
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        using var csrf = await client.GetAsync("/api/v1/auth/csrf");
+        csrf.EnsureSuccessStatusCode();
+        var token = (await ReadAsync(csrf)).GetProperty("data").GetProperty("requestToken").GetString();
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
     }
 
     private static object EventInput(string title, int capacity) => new
@@ -183,28 +320,4 @@ public sealed class BackendTests : IDisposable
         Directory.Delete(_directory, recursive: true);
     }
 
-    private sealed class TestAuthentication(
-        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
-        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
-    {
-        public const string SchemeName = "IntegrationTests";
-
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            var id = Request.Headers["X-Test-Identity"].ToString();
-            var role = id switch
-            {
-                DemoData.OrganizerId => DemoData.OrganizerRole,
-                DemoData.AttendeeOneId or DemoData.AttendeeTwoId => DemoData.AttendeeRole,
-                _ => null
-            };
-            if (role is null)
-            {
-                return Task.FromResult(AuthenticateResult.NoResult());
-            }
-            var claims = new[] { new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role) };
-            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
-                new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName)), SchemeName)));
-        }
-    }
 }
