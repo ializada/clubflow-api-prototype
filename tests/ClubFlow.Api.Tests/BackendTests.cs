@@ -1,16 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using ClubFlow.Api.Data;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.AspNetCore.TestHost;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace ClubFlow.Api.Tests;
@@ -20,12 +13,43 @@ public sealed class BackendTests : IDisposable
     private readonly string _directory = Directory.CreateTempSubdirectory("clubflow-test-").FullName;
 
     [Fact]
+    public async Task LoginRequiresPasswordAndCsrfAndLogoutClearsTheSession()
+    {
+        using var factory = CreateFactory();
+        using var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        using var anonymous = await client.GetAsync("/api/v1/auth/me");
+        await AssertErrorAsync(anonymous, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+        var credentials = new { email = "organizer@example.test", password = FixturePassword };
+        using var withoutToken = await client.PostAsJsonAsync("/api/v1/auth/login", credentials);
+        await AssertErrorAsync(withoutToken, HttpStatusCode.BadRequest, "INVALID_CSRF_TOKEN");
+        await RefreshRequestTokenAsync(client);
+        using var wrongPassword = await client.PostAsJsonAsync("/api/v1/auth/login",
+            new { credentials.email, password = "Incorrect-password!" });
+        await AssertErrorAsync(wrongPassword, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+        using var signedIn = await client.PostAsJsonAsync("/api/v1/auth/login", credentials);
+        signedIn.EnsureSuccessStatusCode();
+        Assert.Contains(signedIn.Headers.GetValues("Set-Cookie"), cookie =>
+            cookie.StartsWith("ClubFlow.Session=", StringComparison.Ordinal)
+            && cookie.Contains("httponly", StringComparison.OrdinalIgnoreCase));
+        using var me = await client.GetAsync("/api/v1/auth/me");
+        me.EnsureSuccessStatusCode();
+        Assert.Equal("Organizer", (await ReadAsync(me)).GetProperty("data").GetProperty("role").GetString());
+        using var staleToken = await client.PostAsync("/api/v1/auth/logout", null);
+        await AssertErrorAsync(staleToken, HttpStatusCode.BadRequest, "INVALID_CSRF_TOKEN");
+        await RefreshRequestTokenAsync(client);
+        using var loggedOut = await client.PostAsync("/api/v1/auth/logout", null);
+        loggedOut.EnsureSuccessStatusCode();
+        using var afterLogout = await client.GetAsync("/api/v1/auth/me");
+        await AssertErrorAsync(afterLogout, HttpStatusCode.Unauthorized, "UNAUTHORIZED");
+    }
+
+    [Fact]
     public async Task EventAndApprovedChecklistSurviveRestart()
     {
         int id;
         using (var factory = CreateFactory())
-        using (var organizer = CreateClient(factory, DemoData.OrganizerId))
-        using (var attendee = CreateClient(factory, DemoData.AttendeeOneId))
+        using (var organizer = await SignInAsync(factory, DemoData.OrganizerId))
+        using (var attendee = await SignInAsync(factory, DemoData.AttendeeOneId))
         {
             using var created = await organizer.PostAsJsonAsync("/api/v1/events", EventInput("Design Workshop", 5));
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
@@ -48,8 +72,8 @@ public sealed class BackendTests : IDisposable
         }
 
         using var restarted = CreateFactory();
-        using var reader = CreateClient(restarted, DemoData.AttendeeOneId);
-        using var owner = CreateClient(restarted, DemoData.OrganizerId);
+        using var reader = await SignInAsync(restarted, DemoData.AttendeeOneId);
+        using var owner = await SignInAsync(restarted, DemoData.OrganizerId);
         using var visible = await reader.GetAsync($"/api/v1/events/{id}");
         visible.EnsureSuccessStatusCode();
         Assert.Equal("Published", (await ReadAsync(visible)).GetProperty("data").GetProperty("status").GetString());
@@ -64,9 +88,9 @@ public sealed class BackendTests : IDisposable
     public async Task LastSeatIsAllocatedOnceAndCancellationReleasesIt()
     {
         using var factory = CreateFactory();
-        using var organizer = CreateClient(factory, DemoData.OrganizerId);
-        using var first = CreateClient(factory, DemoData.AttendeeOneId);
-        using var second = CreateClient(factory, DemoData.AttendeeTwoId);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var first = await SignInAsync(factory, DemoData.AttendeeOneId);
+        using var second = await SignInAsync(factory, DemoData.AttendeeTwoId);
         using var created = await organizer.PostAsJsonAsync("/api/v1/events", EventInput("Last Seat", 1));
         created.EnsureSuccessStatusCode();
         var id = (await ReadAsync(created)).GetProperty("data").GetProperty("id").GetInt32();
@@ -111,9 +135,9 @@ public sealed class BackendTests : IDisposable
     public async Task CapacityReductionAndNormalizedDuplicateLeaveEventUnchanged()
     {
         using var factory = CreateFactory();
-        using var organizer = CreateClient(factory, DemoData.OrganizerId);
-        using var first = CreateClient(factory, DemoData.AttendeeOneId);
-        using var second = CreateClient(factory, DemoData.AttendeeTwoId);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var first = await SignInAsync(factory, DemoData.AttendeeOneId);
+        using var second = await SignInAsync(factory, DemoData.AttendeeTwoId);
         var start = DateTimeOffset.UtcNow.AddDays(2);
         object EventFields(string title, int capacity) => new
         {
@@ -146,20 +170,35 @@ public sealed class BackendTests : IDisposable
         {
             builder.UseEnvironment("Testing");
             builder.UseSetting("ConnectionStrings:ClubFlow", $"Data Source={Path.Combine(_directory, "test.db")}");
-            builder.UseSetting("Demo:Password", "Test-only-fixture-9!");
-            builder.ConfigureTestServices(services => services.AddAuthentication(options =>
-            {
-                options.DefaultAuthenticateScheme = TestAuthentication.SchemeName;
-                options.DefaultChallengeScheme = TestAuthentication.SchemeName;
-                options.DefaultForbidScheme = TestAuthentication.SchemeName;
-            }).AddScheme<AuthenticationSchemeOptions, TestAuthentication>(TestAuthentication.SchemeName, _ => { }));
+            builder.UseSetting("Demo:Password", FixturePassword);
         });
 
-    private static HttpClient CreateClient(WebApplicationFactory<Program> factory, string user)
+    private const string FixturePassword = "Test-only-fixture-9!";
+
+    private static async Task<HttpClient> SignInAsync(WebApplicationFactory<Program> factory, string user)
     {
-        var client = factory.CreateClient();
-        client.DefaultRequestHeaders.Add("X-Test-Identity", user);
+        var email = user switch
+        {
+            DemoData.OrganizerId => "organizer@example.test",
+            DemoData.AttendeeOneId => "attendee1@example.test",
+            DemoData.AttendeeTwoId => "attendee2@example.test",
+            _ => throw new ArgumentException("Unknown fixture user.", nameof(user))
+        };
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        await RefreshRequestTokenAsync(client);
+        using var signIn = await client.PostAsJsonAsync("/api/v1/auth/login", new { email, password = FixturePassword });
+        signIn.EnsureSuccessStatusCode();
+        await RefreshRequestTokenAsync(client);
         return client;
+    }
+
+    private static async Task RefreshRequestTokenAsync(HttpClient client)
+    {
+        client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
+        using var csrf = await client.GetAsync("/api/v1/auth/csrf");
+        csrf.EnsureSuccessStatusCode();
+        var token = (await ReadAsync(csrf)).GetProperty("data").GetProperty("requestToken").GetString();
+        client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
     }
 
     private static object EventInput(string title, int capacity) => new
@@ -183,28 +222,4 @@ public sealed class BackendTests : IDisposable
         Directory.Delete(_directory, recursive: true);
     }
 
-    private sealed class TestAuthentication(
-        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
-        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
-    {
-        public const string SchemeName = "IntegrationTests";
-
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            var id = Request.Headers["X-Test-Identity"].ToString();
-            var role = id switch
-            {
-                DemoData.OrganizerId => DemoData.OrganizerRole,
-                DemoData.AttendeeOneId or DemoData.AttendeeTwoId => DemoData.AttendeeRole,
-                _ => null
-            };
-            if (role is null)
-            {
-                return Task.FromResult(AuthenticateResult.NoResult());
-            }
-            var claims = new[] { new Claim(ClaimTypes.NameIdentifier, id), new Claim(ClaimTypes.Role, role) };
-            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(
-                new ClaimsPrincipal(new ClaimsIdentity(claims, SchemeName)), SchemeName)));
-        }
-    }
 }

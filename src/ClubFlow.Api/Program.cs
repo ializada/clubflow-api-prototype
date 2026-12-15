@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ClubFlow.Api.Authentication;
 using ClubFlow.Api.Data;
 using ClubFlow.Api.Responses;
 using Microsoft.AspNetCore.Identity;
@@ -23,8 +24,35 @@ var sqlite = new SqliteConnectionStringBuilder(connectionString) { ForeignKeys =
 builder.Services.AddDbContext<ClubFlowDbContext>(options => options.UseSqlite(sqlite.ToString()));
 builder.Services.AddIdentity<IdentityUser, IdentityRole>()
     .AddEntityFrameworkStores<ClubFlowDbContext>();
+var cookieSecurity = builder.Environment.IsDevelopment() || builder.Environment.IsEnvironment("Testing")
+    ? CookieSecurePolicy.SameAsRequest
+    : CookieSecurePolicy.Always;
+builder.Services.ConfigureApplicationCookie(options =>
+{
+    options.Cookie.Name = "ClubFlow.Session";
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SecurePolicy = cookieSecurity;
+    options.ExpireTimeSpan = TimeSpan.FromHours(8);
+    options.Events.OnRedirectToLogin = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+        return Task.CompletedTask;
+    };
+    options.Events.OnRedirectToAccessDenied = context =>
+    {
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        return Task.CompletedTask;
+    };
+});
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.SuppressReadingTokenFromFormBody = true;
+    options.Cookie.Name = "ClubFlow.Csrf";
+    options.Cookie.SecurePolicy = cookieSecurity;
+});
 builder.Services.AddSingleton(TimeProvider.System);
-builder.Services.AddControllers()
+builder.Services.AddControllers(options => options.Filters.Add<ValidateApiAntiforgery>())
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.NumberHandling = JsonNumberHandling.Strict;
