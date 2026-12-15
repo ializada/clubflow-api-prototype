@@ -17,6 +17,10 @@ public sealed class ApiErrorMiddleware(RequestDelegate next, ILogger<ApiErrorMid
             {
                 ApiMetricsMiddleware.CapacityRejections.Inc();
             }
+            else if (failure.Error.Code == "AI_UNAVAILABLE")
+            {
+                ApiMetricsMiddleware.AiChecklistFallbacks.Inc();
+            }
             await WriteAsync(context, failure.Status, failure.Error);
         }
         catch (Exception exception) when (!context.Response.HasStarted && IsSqliteBusy(exception))

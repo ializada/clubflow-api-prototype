@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ClubFlow.Api.Ai;
 using ClubFlow.Api.Authentication;
 using ClubFlow.Api.Data;
 using ClubFlow.Api.Responses;
@@ -52,6 +53,15 @@ builder.Services.AddAntiforgery(options =>
     options.Cookie.SecurePolicy = cookieSecurity;
 });
 builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddHttpClient<IChecklistProvider, GeminiChecklistProvider>(client =>
+{
+    client.BaseAddress = new Uri("https://generativelanguage.googleapis.com/v1beta/");
+    client.Timeout = TimeSpan.FromSeconds(12);
+    client.MaxResponseContentBufferSize = 64 * 1024;
+})
+.ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false })
+.RedactLoggedHeaders(new[] { "x-goog-api-key" });
+builder.Services.AddScoped<ChecklistSuggestions>();
 builder.Services.AddControllers(options => options.Filters.Add<ValidateApiAntiforgery>())
     .AddJsonOptions(options =>
     {

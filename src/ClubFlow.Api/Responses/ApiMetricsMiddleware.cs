@@ -7,6 +7,9 @@ public sealed class ApiMetricsMiddleware(RequestDelegate next)
     internal static readonly Counter CapacityRejections = Metrics.CreateCounter(
         "clubflow_registration_capacity_rejections_total", "Registration requests rejected because an event was full.");
 
+    internal static readonly Counter AiChecklistFallbacks = Metrics.CreateCounter(
+        "clubflow_ai_checklist_fallbacks_total", "Checklist draft and revision requests that require manual fallback.");
+
     private static readonly Counter Requests = Metrics.CreateCounter(
         "clubflow_api_requests_total", "Completed requests to ClubFlow API routes.");
 

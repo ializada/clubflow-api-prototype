@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using ClubFlow.Api.Ai;
 using ClubFlow.Api.Data;
 using ClubFlow.Api.Dtos;
 using ClubFlow.Api.Models;
@@ -12,7 +13,7 @@ namespace ClubFlow.Api.Controllers;
 [ApiController]
 [Authorize(Roles = DemoData.OrganizerRole)]
 [Route("api/v1/events/{eventId}/checklist")]
-public sealed class ChecklistsController(ClubFlowDbContext database) : ControllerBase
+public sealed class ChecklistsController(ClubFlowDbContext database, ChecklistSuggestions suggestions) : ControllerBase
 {
     [HttpGet]
     public async Task<IActionResult> Get(int eventId, CancellationToken cancellationToken)
@@ -31,16 +32,7 @@ public sealed class ChecklistsController(ClubFlowDbContext database) : Controlle
     {
         await using var transaction = await database.BeginAsync(cancellationToken);
         var clubEvent = await LoadOwnedEventAsync(eventId, cancellationToken);
-        var items = request.Items.Select(item => new ChecklistEntry(item!.Text.Trim(),
-            item.DueAtUtc is { } due ? DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()) : null))
-            .ToArray();
-        for (var index = 0; index < items.Length; index++)
-        {
-            if (items[index].DueAtUtc?.ToUnixTimeMilliseconds() > clubEvent.StartTimeUtc)
-            {
-                throw ApiFailure.Validation($"items[{index}].dueAtUtc", "The deadline must be at or before the event start.");
-            }
-        }
+        var items = ReadEntries(request, clubEvent);
 
         await database.ChecklistItems.Where(item => item.EventId == eventId).ExecuteDeleteAsync(cancellationToken);
         database.ChecklistItems.AddRange(items.Select((item, index) => new ChecklistItem
@@ -53,6 +45,44 @@ public sealed class ChecklistsController(ClubFlowDbContext database) : Controlle
         await database.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return Ok(new ApiResponse<object>("Checklist saved.", new { items }));
+    }
+
+    [HttpPost("draft")]
+    public async Task<IActionResult> Draft(int eventId, CancellationToken cancellationToken)
+    {
+        var clubEvent = await LoadOwnedEventAsync(eventId, cancellationToken);
+        var items = await suggestions.GetAsync(CreatePrompt(clubEvent, null, null), cancellationToken);
+        return Ok(new ApiResponse<object>("Checklist drafted.", new { items }));
+    }
+
+    [HttpPost("revise")]
+    public async Task<IActionResult> Revise(int eventId, ChecklistRevisionRequest request, CancellationToken cancellationToken)
+    {
+        var clubEvent = await LoadOwnedEventAsync(eventId, cancellationToken);
+        var current = ReadEntries(request, clubEvent);
+        var items = await suggestions.GetAsync(CreatePrompt(clubEvent, current, request.Instruction.Trim()), cancellationToken);
+        return Ok(new ApiResponse<object>("Checklist revised.", new { items }));
+    }
+
+    private static ChecklistPrompt CreatePrompt(Event clubEvent, ChecklistEntry[]? current, string? instruction) =>
+        new(clubEvent.Title, clubEvent.Description, clubEvent.Location,
+            DateTimeOffset.FromUnixTimeMilliseconds(clubEvent.StartTimeUtc),
+            DateTimeOffset.FromUnixTimeMilliseconds(clubEvent.EndTimeUtc), current, instruction);
+
+    private static ChecklistEntry[] ReadEntries(ChecklistRequest request, Event clubEvent)
+    {
+        var items = request.Items.Select(item => new ChecklistEntry(item!.Text.Trim(),
+            item.DueAtUtc is { } due ? DateTimeOffset.FromUnixTimeMilliseconds(due.ToUnixTimeMilliseconds()) : null))
+            .ToArray();
+        for (var index = 0; index < items.Length; index++)
+        {
+            if (items[index].DueAtUtc?.ToUnixTimeMilliseconds() > clubEvent.StartTimeUtc)
+            {
+                throw ApiFailure.Validation($"items[{index}].dueAtUtc", "The deadline must be at or before the event start.");
+            }
+        }
+
+        return items;
     }
 
     private async Task<Event> LoadOwnedEventAsync(int id, CancellationToken cancellationToken)

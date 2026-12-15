@@ -4,7 +4,7 @@ namespace ClubFlow.Api.Dtos;
 
 public sealed record ChecklistEntry(string Text, DateTimeOffset? DueAtUtc);
 
-public sealed record ChecklistRequest : IValidatableObject
+public record ChecklistRequest : IValidatableObject
 {
     [Required]
     [MaxLength(15, ErrorMessage = "A checklist can contain at most 15 items.")]
@@ -22,4 +22,11 @@ public sealed record ChecklistRequest : IValidatableObject
             }
         }
     }
+}
+
+public sealed record ChecklistRevisionRequest : ChecklistRequest
+{
+    [Required]
+    [StringLength(500)]
+    public string Instruction { get; init; } = string.Empty;
 }
