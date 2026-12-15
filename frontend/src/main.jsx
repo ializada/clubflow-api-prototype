@@ -1,6 +1,6 @@
 import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { ArrowRight, CalendarDays, CalendarRange, LogOut, Ticket, UsersRound } from 'lucide-react';
+import { ArrowRight, CalendarDays, CalendarRange, LogOut, Ticket } from 'lucide-react';
 import { api } from './api';
 import { Feedback, Field, Loading, localZone, PageHeader, useApi } from './common';
 import { AttendeeEvent, EventList, Registrations } from './events';
@@ -36,10 +36,6 @@ function SignIn({ onSignIn, notice }) {
       <div>
         <h1>Campus events, all in one place.</h1>
         <p>Plan club events, find upcoming workshops, and manage your registrations.</p>
-      </div>
-      <div className="login-features">
-        <span><CalendarDays size={18} aria-hidden="true" /> Campus events</span>
-        <span><UsersRound size={18} aria-hidden="true" /> Student clubs</span>
       </div>
     </aside>
     <main className="login-main">
