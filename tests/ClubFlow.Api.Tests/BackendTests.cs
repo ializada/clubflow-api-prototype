@@ -1,9 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using ClubFlow.Api.Ai;
 using ClubFlow.Api.Data;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace ClubFlow.Api.Tests;
@@ -165,13 +168,108 @@ public sealed class BackendTests : IDisposable
         Assert.Equal(0, data.GetProperty("availableSeats").GetInt32());
     }
 
-    private WebApplicationFactory<Program> CreateFactory() => new WebApplicationFactory<Program>()
+    [Fact]
+    public async Task ChecklistAiUsesEventContextAndLeavesApprovalToOrganizer()
+    {
+        var provider = new ChecklistFixture(prompt => prompt.Instruction is null
+            ? """{"items":[{"text":"Book a room","dueAtUtc":null}]}"""
+            : """{"items":[{"text":"Reserve one room","dueAtUtc":null}]}""");
+        using var factory = CreateFactory(provider);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        using var attendee = await SignInAsync(factory, DemoData.AttendeeOneId);
+        const string route = "/api/v1/events/1/checklist";
+
+        using var forbidden = await attendee.PostAsync(route + "/draft", null);
+        await AssertErrorAsync(forbidden, HttpStatusCode.Forbidden, "FORBIDDEN");
+        Assert.Null(provider.LastPrompt);
+        using var draft = await organizer.PostAsync(route + "/draft", null);
+        draft.EnsureSuccessStatusCode();
+        Assert.Equal("Campus API Design Workshop", provider.LastPrompt?.Title);
+        var items = (await ReadAsync(draft)).GetProperty("data").GetProperty("items");
+
+        using var badInstruction = await organizer.PostAsJsonAsync(route + "/revise", new { items, instruction = "   " });
+        await AssertErrorAsync(badInstruction, HttpStatusCode.BadRequest, "VALIDATION_ERROR");
+        using var revised = await organizer.PostAsJsonAsync(route + "/revise", new { items, instruction = "Use one room" });
+        revised.EnsureSuccessStatusCode();
+        Assert.Equal("Use one room", provider.LastPrompt?.Instruction);
+        Assert.Equal("Book a room", Assert.Single(provider.LastPrompt!.CurrentItems!).Text);
+        var revisedData = (await ReadAsync(revised)).GetProperty("data");
+
+        using var beforeApproval = await organizer.GetAsync(route);
+        Assert.Empty((await ReadAsync(beforeApproval)).GetProperty("data").GetProperty("items").EnumerateArray());
+        using var approved = await organizer.PutAsJsonAsync(route, revisedData);
+        approved.EnsureSuccessStatusCode();
+        using var persisted = await organizer.GetAsync(route);
+        var saved = Assert.Single((await ReadAsync(persisted)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("Reserve one room", saved.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task ChecklistAiRejectsBadOutputAndTimeoutsAndCountsFallbacks()
+    {
+        var badOutputs = new Queue<string?>([
+            null,
+            "not JSON",
+            """{"items":[]}""",
+            """{"items":[{"text":"Too late","dueAtUtc":"2200-01-01T00:00:00Z"}]}""",
+            """{"items":[{"text":"   ","dueAtUtc":null}]}""",
+            """{"items":[{"text":"No offset","dueAtUtc":"2020-01-01T00:00:00"}]}"""
+        ]);
+        var provider = new ChecklistFixture(_ => badOutputs.TryDequeue(out var output)
+            ? output
+            : throw new TaskCanceledException("Simulated provider timeout."));
+        using var factory = CreateFactory(provider);
+        using var organizer = await SignInAsync(factory, DemoData.OrganizerId);
+        const string route = "/api/v1/events/1/checklist";
+        var total = badOutputs.Count + 1;
+        var before = await ReadFallbacksAsync(organizer);
+        using var saved = await organizer.PutAsJsonAsync(route, new { items = new[] { new { text = "Manual entry" } } });
+        saved.EnsureSuccessStatusCode();
+
+        for (var index = 0; index < total; index++)
+        {
+            using var failure = await organizer.PostAsync(route + "/draft", null);
+            await AssertErrorAsync(failure, HttpStatusCode.ServiceUnavailable, "AI_UNAVAILABLE");
+        }
+
+        using var existing = await organizer.GetAsync(route);
+        var original = Assert.Single((await ReadAsync(existing)).GetProperty("data").GetProperty("items").EnumerateArray());
+        Assert.Equal("Manual entry", original.GetProperty("text").GetString());
+        using var updated = await organizer.PutAsJsonAsync(route, new { items = new[] { new { text = "Manual edit" } } });
+        updated.EnsureSuccessStatusCode();
+        Assert.Equal(total, await ReadFallbacksAsync(organizer) - before);
+    }
+
+    private static async Task<int> ReadFallbacksAsync(HttpClient client)
+    {
+        const string name = "clubflow_ai_checklist_fallbacks_total ";
+        var metrics = await client.GetStringAsync("/metrics");
+        var line = metrics.Split('\n').FirstOrDefault(value => value.StartsWith(name, StringComparison.Ordinal));
+        return line is null ? 0 : int.Parse(line[name.Length..], System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private WebApplicationFactory<Program> CreateFactory(IChecklistProvider? provider = null) => new WebApplicationFactory<Program>()
         .WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
             builder.UseSetting("ConnectionStrings:ClubFlow", $"Data Source={Path.Combine(_directory, "test.db")}");
             builder.UseSetting("Demo:Password", FixturePassword);
+            if (provider is not null)
+            {
+                builder.ConfigureTestServices(services => services.AddSingleton(provider));
+            }
         });
+
+    private sealed class ChecklistFixture(Func<ChecklistPrompt, string?> respond) : IChecklistProvider
+    {
+        public ChecklistPrompt? LastPrompt { get; private set; }
+
+        public Task<string?> GenerateAsync(ChecklistPrompt prompt, CancellationToken cancellationToken)
+        {
+            LastPrompt = prompt;
+            return Task.FromResult(respond(prompt));
+        }
+    }
 
     private const string FixturePassword = "Test-only-fixture-9!";
 
