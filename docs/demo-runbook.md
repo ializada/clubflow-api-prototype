@@ -63,6 +63,8 @@ The dashboard and alert rules use anchored Prometheus counter increases so the o
 
 ## Walk through the four use cases
 
+Before the presentation clock starts, sign in as the organizer and attendee in separate browser profiles. Open ClubFlow, Grafana, Prometheus Alerts, and the Telegram channel in advance. Check that the seeded Robotics Lab is still upcoming and full so it can trigger the capacity alert.
+
 1. **Publish as an organizer.** In an organizer browser profile sign in, create a draft, and publish it. Show the field error for an end before the start. Fix it, save the draft, and publish. Confirm the event appears in the attendee profile.
 2. **Reserve a seat.** As `attendee2@example.test`, open the published event and reserve a seat. Open **My registrations** to show the active reservation.
 3. **Cancel a registration.** Cancel and confirm. Show the cancelled entry and the seat available again on the event.
